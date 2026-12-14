@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Модели голосов (60 МБ) скачиваются скриптом установки
+models/*.onnx
+models/*.onnx.json
+
+# Логи
+*.log
+*.err
+test.wav

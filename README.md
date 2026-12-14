@@ -122,6 +122,27 @@ Piper на ESP32 не запускается: модель 60 МБ, нужен O
 и обновляет адрес при смене сети. Голоса (60 МБ) в репозиторий не входят —
 их скачивает `install-server.cmd`.
 
+## Синтезатор на Orange Pi
+
+Синтезатор можно держать не на компьютере, а на **Orange Pi Zero 3W** (Armbian).
+В папке [`orangepi-tts/`](orangepi-tts/) — отдельный установочный пакет с тем же
+сервером `tts_server.py`, тем же голосом, портом 8088 и mDNS-объявлением
+`_weathertts._tcp`. Прошивка ESP32 не меняется: плата находит Orange Pi так же,
+как компьютер. Вариант для ПК остаётся рабочим и не затрагивается.
+
+Установка на плате:
+
+```
+cd orangepi-tts
+chmod +x install.sh start-tts.sh
+sudo ./install.sh
+```
+
+Требования: Armbian **64-бит (aarch64)**, Python 3.11–3.13, ОЗУ от 1 ГБ,
+тот же Wi-Fi, что у ESP32. Первая фраза синтезируется 20–40 с, далее из кэша.
+Сервер на компьютере при этом должен быть остановлен — иначе в сети два
+ответчика mDNS. Подробности — [`orangepi-tts/README.md`](orangepi-tts/README.md).
+
 ## Структура
 
 ```
@@ -132,6 +153,12 @@ server/start-tts.cmd                     запуск сервера
 server/requirements.txt                  зависимости Python
 docs/INSTALL.md                          подробная установка
 docs/PUBLISH.md                          как выложить на GitHub
+orangepi-tts/                            синтезатор для Orange Pi (Armbian):
+  tts_server.py                          сервер Piper (без изменений)
+  install.sh                             установка и сервис systemd
+  start-tts.sh                           ручной запуск
+  requirements.txt                       зависимости Python
+  README.md                              описание пакета и диагностика
 ```
 
 ## Ограничения
