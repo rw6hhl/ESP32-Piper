@@ -31,11 +31,15 @@
 #include <ESPmDNS.h>
 #include <math.h>
 
-#define VERSION "1.1.0"
+#define VERSION "1.2.0"
 
 // Имя платы в сети: http://local_prm_host.local
 // То же имя запрашивается у роутера по DHCP и регистрируется через mDNS.
 #define HOST_NAME "local_prm_host"
+
+// Максимальное цифровое усиление. При 0,9 плата уходила в brownout на 99 %
+// громкости: MAX98357A от 3,3 В просаживал питание. 0,6 — громко и стабильно.
+#define MAX_GAIN 0.60f
 
 // ============================================================================
 // ПИНЫ
@@ -203,6 +207,7 @@ private:
 
 // Прототипы
 void setStatus(const char* s);
+bool fetchWeatherOnce();
 bool fetchWeather();
 void speakChunked(const String& text);
 void doAnnounce();
@@ -411,7 +416,9 @@ String urlEncode(const String& s) {
 // TLS нужен только на время запроса; после http.end() и client.stop()
 // память освобождается, и она снова доступна MP3-декодеру.
 
-bool fetchWeather() {
+// Один запрос к open-meteo. Может упасть: сервис изредка отвечает 503
+// или обрывает TLS-соединение — поэтому вызывается через fetchWeather().
+bool fetchWeatherOnce() {
     setStatus("Запрос погоды…");
 
     float lat = CITIES[curCity].lat;
@@ -490,6 +497,21 @@ bool fetchWeather() {
 
     setStatus("Погода получена");
     return true;
+}
+
+// До трёх попыток подряд: одна неудача больше не оставляет плату
+// в состоянии «ошибка сети» — она повторяет запрос через 1,5 с.
+bool fetchWeather() {
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        if (fetchWeatherOnce()) return true;
+        if (attempt < 3) {
+            Serial.printf("Погода: повтор %d из 3\n", attempt + 1);
+            setStatus("Погода: повтор…");
+            delay(1500);
+        }
+    }
+    setStatus("Погода: ошибка сети");
+    return false;
 }
 
 // ============================================================================
@@ -820,6 +842,15 @@ void taskAudio(void* param) {
             if (lastSpokenAt != 0 && millis() - lastSpokenAt >= iv) {
                 announceRequest = true;
             }
+        }
+
+        // Если погоду получить не удалось, повторяем раз в 30 секунд,
+        // пока не появится связь или пользователь не сменит город.
+        static unsigned long lastAutoFetch = 0;
+        if (!weather.valid && !speakingNow && !refreshRequest &&
+            WiFi.status() == WL_CONNECTED && millis() - lastAutoFetch > 30000UL) {
+            lastAutoFetch = millis();
+            refreshRequest = true;
         }
 
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -1197,7 +1228,7 @@ void handleVolume() {
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         volumePct = v;
-        if (audioOut) audioOut->SetGain((float)volumePct / 100.0f * 0.9f);
+        if (audioOut) audioOut->SetGain((float)volumePct / 100.0f * MAX_GAIN);
         saveCfg();
     }
     server.send(200, "application/json", "{\"ok\":1}");
@@ -1302,6 +1333,24 @@ void setup() {
 
     Serial.println();
     Serial.println("=== WeatherVoice v" VERSION " ===");
+
+    // Причина предыдущего сброса: brownout означает просадку питания
+    // (громкий звук при слабом БП), panic — ошибку программы.
+    esp_reset_reason_t reason = esp_reset_reason();
+    const char* reasonText = "неизвестно";
+    switch (reason) {
+        case ESP_RST_POWERON:  reasonText = "включение питания"; break;
+        case ESP_RST_EXT:      reasonText = "внешний сброс"; break;
+        case ESP_RST_SW:       reasonText = "перезагрузка по команде"; break;
+        case ESP_RST_PANIC:    reasonText = "сбой программы"; break;
+        case ESP_RST_INT_WDT:  reasonText = "watchdog прерываний"; break;
+        case ESP_RST_TASK_WDT: reasonText = "watchdog задачи"; break;
+        case ESP_RST_WDT:      reasonText = "watchdog"; break;
+        case ESP_RST_DEEPSLEEP:reasonText = "выход из сна"; break;
+        case ESP_RST_BROWNOUT: reasonText = "просадка питания"; break;
+        default: break;
+    }
+    Serial.printf("Причина сброса: %d (%s)\n", (int)reason, reasonText);
     Serial.printf("Free heap: %d\n", ESP.getFreeHeap());
 
     pinMode(LED_PIN, OUTPUT);
@@ -1320,7 +1369,7 @@ void setup() {
     audioOut = new AudioOutputI2S();
     audioOut->SetPinout(I2S_BCLK_PIN, I2S_LRC_PIN, I2S_DIN_PIN);
     audioOut->SetBuffers(8, 256);
-    audioOut->SetGain((float)volumePct / 100.0f * 0.9f);
+    audioOut->SetGain((float)volumePct / 100.0f * MAX_GAIN);
     Serial.println("I2S: MAX98357A, BCK=26 LRC=25 DIN=33");
     Serial.printf("TTS: http://%s:%d/tts\n", ttsHost, ttsPort);
 
@@ -1337,7 +1386,13 @@ void setup() {
     }
 
     // Ищем синтезатор в сети: адрес компьютера может быть любым.
-    if (WiFi.status() == WL_CONNECTED) discoverTts();
+    // Сразу после подключения mDNS иногда ещё не отвечает — пробуем дважды.
+    if (WiFi.status() == WL_CONNECTED) {
+        if (!discoverTts()) {
+            delay(1500);
+            discoverTts();
+        }
+    }
 
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("Откройте http://%s\n", WiFi.localIP().toString().c_str());
