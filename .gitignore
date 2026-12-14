@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Модели голосов (60 МБ каждая) скачиваются скриптом установки
+server/voices/*.onnx
+server/voices/*.onnx.json
+
+# Логи и временные файлы сервера
+server/*.log
+server/*.err
+server/test.wav
+
+# Сборка Arduino
+build/
+*.bin
+*.elf
+*.map
