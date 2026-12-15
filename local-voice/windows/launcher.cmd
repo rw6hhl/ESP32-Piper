@@ -5,8 +5,8 @@ rem Голосовой информатор погоды без ESP32.
 rem Запускает приложение (свёрнуто) и открывает страницу в браузере.
 cd /d "%~dp0.."
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command "if (-not (Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue)) { Start-Process -FilePath '.venv\Scripts\python.exe' -ArgumentList '-u','weather_voice.py','--model','models\ru_RU-irina-medium.onnx','--port','8080' -WindowStyle Minimized }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1',8080); $up=$true } catch { $up=$false } finally { $c.Close() }; if (-not $up) { Start-Process -FilePath '.venv\Scripts\python.exe' -ArgumentList '-u','weather_voice.py','--model','models\ru_RU-irina-medium.onnx','--port','8080' -WindowStyle Minimized }"
 
-powershell -NoProfile -Command "for ($i=0; $i -lt 40; $i++) { if (Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 500 }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "for ($i=0; $i -lt 60; $i++) { $c=New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1',8080); $up=$true } catch { $up=$false } finally { $c.Close() }; if ($up) { break }; Start-Sleep -Milliseconds 500 }"
 
 start "" "http://127.0.0.1:8080"
