@@ -2,6 +2,8 @@
 """Голосовой информатор погоды без ESP32.
 
 Всё работает на одной машине: open-meteo -> текст -> Piper -> WAV -> звук.
+Голосовой запрос: «скажи погоду» -> «В каком городе?» -> город ->
+«Готовлю сводку погоды» -> прогноз (офлайн-распознавание sherpa-onnx).
 Вывод звука на саму машину:
   Windows 10/11        — встроенная звуковая карта (winsound, без внешних программ);
   Linux (Orange Pi)    — aplay по ALSA, по умолчанию USB-карта CM108 (авто-выбор).
@@ -10,6 +12,7 @@
 """
 
 import argparse
+import difflib
 import io
 import json
 import os
@@ -30,10 +33,19 @@ import numpy as np
 from piper import PiperVoice
 from piper.voice import SynthesisConfig
 
+try:
+    import sounddevice as sd
+except Exception:
+    sd = None
+try:
+    import sherpa_onnx
+except Exception:
+    sherpa_onnx = None
+
 if sys.platform == "win32":
     import winsound
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.expanduser("~/.config/weather-voice/config.json")
 
@@ -137,6 +149,8 @@ def temp_phrase(v: float) -> str:
 
 def temp_range(v: float) -> str:
     r = int(round(v))
+    if r == 0:
+        return "нуля"
     return ("минус " if r < 0 else "плюс ") + gen_num(abs(r))
 
 
@@ -174,6 +188,10 @@ class State:
         self.said = ""
         self.speaking = False
         self.last_spoken = 0.0
+        self.voice_on = True       # голосовой запрос погоды (микрофон)
+        self.mic = "default"       # устройство ввода: default или индекс
+        self.voice_phase = "выкл"  # слушаю / жду город / выкл
+        self.voice_heard = ""      # последняя распознанная фраза
 
 
 def local_ip() -> str:
@@ -194,6 +212,8 @@ VOICE_LOCK = threading.Lock()
 SYN_CFG = SynthesisConfig(length_scale=1.0, sentence_silence=0.15)
 AUDIO_Q = queue.Queue()
 PLAYER = {"proc": None}
+VOICEC = {"ready": False, "error": ""}
+RECOG = None
 
 
 def set_status(text: str):
@@ -216,12 +236,15 @@ def load_config():
         S.volume = max(0, min(100, int(cfg.get("volume", 80))))
         S.interval = max(0, int(cfg.get("interval", 0)))
         S.device = str(cfg.get("device", "default")) or "default"
+        S.voice_on = bool(cfg.get("voice", True))
+        S.mic = str(cfg.get("mic", "default")) or "default"
 
 
 def save_config():
     with S.lock:
         cfg = {"city": S.city, "volume": S.volume,
-               "interval": S.interval, "device": S.device}
+               "interval": S.interval, "device": S.device,
+               "voice": bool(S.voice_on), "mic": S.mic}
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
     tmp = CONFIG_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -512,6 +535,298 @@ def announce(no_play: bool = False, force: bool = False):
             S.speaking = False
 
 
+# ============================================================================
+# ГОЛОСОВОЙ ЗАПРОС (распознавание речи с микрофона)
+# ============================================================================
+# Офлайн-распознавание sherpa-onnx (модель Zipformer2 ru, ONNX) + sounddevice.
+# Диалог: «скажи погоду» -> «В каком городе?» -> название города ->
+# «Готовлю сводку погоды» -> прогноз. Если движок, модель или микрофон
+# недоступны, приложение работает как обычно, а в интерфейсе видна причина.
+
+WAKE_RE = re.compile(r"\b(скажи|расскажи|узнай|какая|какова|спроси|хочу)\b.*\bпогод", re.I)
+
+CITY_ALIASES = {
+    "питер": 11, "спб": 11, "петербург": 11,
+    "минералка": 0, "ростов": 6, "мск": 10,
+}
+
+
+def norm_text(t: str) -> str:
+    t = (t or "").lower().replace("ё", "е")
+    t = re.sub(r"[^a-zа-я0-9\s]", " ", t)
+    return " ".join(t.split())
+
+
+def match_city(text: str):
+    """Название города из распознанной фразы -> индекс в CITIES или None."""
+    t = norm_text(text)
+    if not t:
+        return None
+    for k, v in CITY_ALIASES.items():
+        if k in t:
+            return v
+    best, best_score = None, 0.0
+    for i, c in enumerate(CITIES):
+        name = norm_text(c["name"])
+        if name and (name in t or (len(t) >= 4 and t in name)):
+            return i
+        words = [w for w in name.split() if len(w) >= 3]
+        if not words:
+            continue
+        toks = t.split()
+        hit = 0
+        for w in words:
+            for tk in toks:
+                if len(tk) >= 4 and (w.startswith(tk) or tk.startswith(w)
+                                     or (len(w) >= 5 and w[:5] in tk)):
+                    hit += 1
+                    break
+        score = hit / len(words)
+        score = max(score, difflib.SequenceMatcher(None, name, t).ratio())
+        if score > best_score:
+            best_score, best = score, i
+    return best if best_score >= 0.6 else None
+
+
+def list_input_devices():
+    """Устройства ввода (микрофоны). Пусто, если движок звука не установлен."""
+    if sd is None:
+        return []
+    out = []
+    try:
+        for i, d in enumerate(sd.query_devices()):
+            if d.get("max_input_channels", 0) > 0:
+                out.append({"id": str(i), "name": d["name"]})
+    except Exception:
+        pass
+    return out
+
+
+def resolve_mic():
+    """Индекс микрофона или None (устройство по умолчанию)."""
+    if sd is None:
+        return None
+    with S.lock:
+        mic = S.mic
+    if not mic or mic in ("default", "auto"):
+        return None
+    try:
+        devs = list_input_devices()
+        for d in devs:
+            if d["id"] == mic:
+                return int(mic)
+        low = mic.lower()
+        for d in devs:
+            if low in d["name"].lower():
+                return int(d["id"])
+    except Exception:
+        pass
+    return None
+
+
+def voice_say(text: str, no_play: bool = False) -> bool:
+    """Короткая реплика диалога: помечает «говорит», чтобы не слушать себя."""
+    with S.lock:
+        if S.speaking:
+            return False
+        S.speaking = True
+    try:
+        with S.lock:
+            S.said = text
+        speak(text, no_play)
+        return True
+    finally:
+        with S.lock:
+            S.speaking = False
+
+
+def init_recognizer(model_dir: str):
+    """Загружает модель sherpa-onnx. Возвращает текст ошибки или ''."""
+    global RECOG
+    if sherpa_onnx is None:
+        return "модуль sherpa-onnx не установлен"
+    paths = [os.path.join(model_dir, f) for f in
+             ("encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")]
+    if not all(os.path.isfile(p) for p in paths):
+        return "нет модели распознавания в %s" % model_dir
+    RECOG = sherpa_onnx.OfflineRecognizer.from_transducer(
+        encoder=paths[0], decoder=paths[1], joiner=paths[2], tokens=paths[3],
+        num_threads=2, sample_rate=16000, decoding_method="greedy_search")
+    return ""
+
+
+def recognize(audio_f32) -> str:
+    stream = RECOG.create_stream()
+    stream.accept_waveform(16000, audio_f32)
+    RECOG.decode_stream(stream)
+    return (stream.result.text or "").strip()
+
+
+def _set_phase(phase: str):
+    with S.lock:
+        S.voice_phase = phase
+
+
+def _set_heard(text: str):
+    with S.lock:
+        S.voice_heard = text
+
+
+def voice_loop(model_dir: str, no_play: bool):
+    """Слушает микрофон и ведёт диалог запроса погоды."""
+    if sd is None:
+        VOICEC["error"] = "модуль sounddevice не установлен"
+        _set_phase("выкл")
+        print("Голосовой запрос недоступен: %s" % VOICEC["error"], flush=True)
+        return
+    err = init_recognizer(model_dir)
+    if err:
+        VOICEC["error"] = err
+        _set_phase("выкл")
+        print("Голосовой запрос недоступен: %s" % err, flush=True)
+        return
+
+    RATE = 16000
+    q = queue.Queue()
+
+    def cb(indata, frames, time_info, status):
+        q.put(bytes(indata))
+
+    try:
+        stream = sd.RawInputStream(samplerate=RATE, blocksize=1600, dtype="int16",
+                                   channels=1, device=resolve_mic(), callback=cb)
+        stream.start()
+    except Exception as exc:
+        VOICEC["error"] = "микрофон недоступен: %s" % exc
+        _set_phase("выкл")
+        print("Голосовой запрос: %s" % VOICEC["error"], flush=True)
+        return
+
+    VOICEC["ready"] = True
+    _set_phase("слушаю")
+    print("Голосовой запрос: микрофон слушается", flush=True)
+
+    def flush():
+        time.sleep(0.25)
+        while not q.empty():
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
+
+    buf = bytearray()
+    silent = 0
+    phase = "idle"
+    deadline = 0.0
+    tries = 0
+
+    while True:
+        try:
+            block = q.get(timeout=0.4)
+        except queue.Empty:
+            block = None
+        now = time.time()
+
+        with S.lock:
+            on = S.voice_on
+            speaking = S.speaking
+
+        if not on:
+            buf.clear()
+            silent = 0
+            phase = "idle"
+            tries = 0
+            while not q.empty():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            _set_phase("выкл")
+            time.sleep(0.1)
+            continue
+
+        if speaking:
+            buf.clear()
+            silent = 0
+            while not q.empty():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            time.sleep(0.05)
+            continue
+
+        if phase == "idle":
+            _set_phase("слушаю")
+        elif phase == "city":
+            _set_phase("жду город")
+            if now > deadline:
+                phase = "idle"
+                voice_say("Город не услышан. Скажите: скажи погоду.", no_play)
+                flush()
+
+        if block is None:
+            continue
+
+        x = np.frombuffer(block, dtype=np.int16).astype(np.float32) / 32768.0
+        rms = float(np.sqrt(np.mean(x * x) + 1e-12))
+        if rms > 0.012:
+            buf.extend(block)
+            silent = 0
+        elif buf:
+            silent += 1
+            buf.extend(block)
+
+        if not buf or silent < 7:        # тишина ~0.7 с завершает фразу
+            continue
+
+        audio = np.frombuffer(bytes(buf), dtype=np.int16).astype(np.float32) / 32768.0
+        buf.clear()
+        silent = 0
+        if len(audio) < RATE * 0.35:
+            continue
+        if len(audio) > RATE * 12:
+            audio = audio[:RATE * 12]
+
+        text = recognize(audio)
+        if not text:
+            continue
+        _set_heard(text)
+        t = norm_text(text)
+        print("Услышано: %s" % text, flush=True)
+
+        if WAKE_RE.search(t) or t in ("погода", "погоду"):
+            phase = "city"
+            tries = 0
+            deadline = time.time() + 12
+            voice_say("В каком городе?", no_play)
+            flush()
+            continue
+
+        if phase == "city":
+            idx = match_city(t)
+            if idx is not None:
+                phase = "idle"
+                voice_say("Готовлю сводку погоды", no_play)
+                with S.lock:
+                    S.city = idx
+                    S.weather = None
+                save_config()
+                flush()
+                announce(no_play)
+                flush()
+            else:
+                tries += 1
+                if tries < 2:
+                    deadline = time.time() + 12
+                    voice_say("Не расслышал город. Повторите, пожалуйста.", no_play)
+                    flush()
+                else:
+                    phase = "idle"
+                    voice_say("Город не услышан. Скажите: скажи погоду.", no_play)
+                    flush()
+
+
 def worker_loop(no_play: bool):
     while True:
         announce(no_play)
@@ -619,10 +934,22 @@ footer{color:var(--dim);font-size:12px;text-align:center;margin-top:6px}
     <select id="dev" onchange="setDev(this.value)"></select></div>
 </section>
 
+<section class="card"><h3>Голосовой запрос</h3>
+  <div class="row"><label>Распознавание речи</label>
+    <select id="von" onchange="setVoice(this.value)">
+      <option value="1">включено</option>
+      <option value="0">выключено</option>
+    </select></div>
+  <div class="row"><label>Микрофон</label>
+    <select id="mic" onchange="setMic(this.value)"></select></div>
+  <div class="said" id="vinfo">—</div>
+  <div class="said">Скажите: «скажи погоду» → «в каком городе?» → название города.</div>
+</section>
+
 <footer>Локальный синтез · <span id="fIp">—</span> · v<span id="fVer">—</span> · работает <span id="fUp">—</span></footer>
 </div>
 <script>
-var chipsBuilt=false, devBuilt=false;
+var chipsBuilt=false, devBuilt=false, micBuilt=false;
 function q(id){return document.getElementById(id)}
 function fmt(s){if(s<60)return s+" с";if(s<3600)return Math.floor(s/60)+" мин";return Math.floor(s/3600)+" ч "+Math.floor((s%3600)/60)+" мин"}
 async function load(){
@@ -646,6 +973,13 @@ async function load(){
   q("iv").value=String(s.iv);
   if(!devBuilt){ buildDev(s.devices, s.dev, s.os); devBuilt=true; }
   if(document.activeElement!==q("dev")) q("dev").value=s.dev;
+  q("von").value = s.voice_on ? "1" : "0";
+  if(!micBuilt){ buildMic(s.mics, s.mic); micBuilt=true; }
+  if(document.activeElement!==q("mic")) q("mic").value=s.mic;
+  var vi = "Состояние: " + (s.voice_phase||"—");
+  if(s.voice_heard) vi += " · услышано: «" + s.voice_heard + "»";
+  if(s.voice_err) vi += " · " + s.voice_err;
+  q("vinfo").textContent = vi;
   if(!chipsBuilt){ build(s.cities,s.idx); chipsBuilt=true; }
   else { var cs=document.querySelectorAll(".chip"); for(var i=0;i<cs.length;i++) cs[i].classList.toggle("on", +cs[i].dataset.i===s.idx); }
  }catch(e){ q("state").textContent="нет связи"; }
@@ -673,12 +1007,20 @@ function buildDev(list, cur, os){
  sel.value=cur;
 }
 function setDev(v){ fetch("/api/device?d="+encodeURIComponent(v)).then(function(){ load(); }); }
+function buildMic(list, cur){
+ var sel=q("mic"); sel.innerHTML="";
+ var o0=document.createElement("option"); o0.value="default"; o0.textContent="По умолчанию"; sel.appendChild(o0);
+ (list||[]).forEach(function(d){ var o=document.createElement("option"); o.value=d.id; o.textContent=d.name; sel.appendChild(o); });
+ sel.value = cur || "default";
+}
+function setVoice(v){ fetch("/api/voice?v="+v).then(function(){ load(); }); }
+function setMic(v){ fetch("/api/mic?d="+encodeURIComponent(v)).then(function(){ load(); }); }
 setInterval(load,2500); load();
 </script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WeatherVoice/3.0"
+    server_version = "WeatherVoice/3.1"
     BOOT = time.time()
 
     def log_message(self, fmt, *args):
@@ -732,6 +1074,12 @@ class Handler(BaseHTTPRequestHandler):
                     "dev": S.device,
                     "dev_eff": resolve_device(),
                     "devices": get_devices(),
+                    "voice_on": bool(S.voice_on),
+                    "voice_phase": S.voice_phase,
+                    "voice_heard": S.voice_heard,
+                    "voice_err": VOICEC.get("error", ""),
+                    "mic": S.mic,
+                    "mics": list_input_devices(),
                     "os": "win" if sys.platform == "win32" else "linux",
                     "status": S.status,
                     "said": S.said,
@@ -800,6 +1148,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": 1})
             return
 
+        if u.path == "/api/voice":
+            v = (qs.get("v", ["1"])[0] or "1").lower()
+            with S.lock:
+                S.voice_on = v not in ("0", "off", "false")
+            save_config()
+            self._json({"ok": 1, "on": bool(S.voice_on)})
+            return
+
+        if u.path == "/api/mic":
+            d = (qs.get("d", ["default"])[0] or "default").strip()[:60]
+            with S.lock:
+                S.mic = d
+            save_config()
+            self._json({"ok": 1})
+            return
+
         if u.path == "/health":
             self._text("ok")
             return
@@ -842,6 +1206,9 @@ def main():
     ap.add_argument("--device", default=None, help="Linux: auto, default или plughw:N,M; Windows: не используется")
     ap.add_argument("--no-play", action="store_true", help="без звука (для проверки)")
     ap.add_argument("--announce-on-start", action="store_true", default=True)
+    ap.add_argument("--no-voice", action="store_true", help="отключить голосовой запрос (микрофон)")
+    ap.add_argument("--voice-model", default=os.path.join(APP_DIR, "models", "sherpa-ru"),
+                    help="папка модели распознавания речи")
     args = ap.parse_args()
 
     load_config()
@@ -870,6 +1237,14 @@ def main():
                          daemon=True).start()
 
     threading.Thread(target=loop_worker, args=(args.no_play,), daemon=True).start()
+
+    if args.no_voice:
+        VOICEC["error"] = "отключено ключом --no-voice"
+        with S.lock:
+            S.voice_on = False
+    else:
+        threading.Thread(target=voice_loop, args=(args.voice_model, args.no_play),
+                         daemon=True).start()
 
     try:
         srv.serve_forever()

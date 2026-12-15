@@ -22,6 +22,7 @@ RUN_USER="${SUDO_USER:-$USER}"
 MODEL_NAME="ru_RU-irina-medium"
 PORT="8080"
 VOICE_URL="https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/irina/medium"
+SHERPA_URL="https://huggingface.co/alphacep/vosk-model-small-ru/resolve/main"
 PKG_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -37,7 +38,7 @@ fi
 
 echo "== Установка пакетов"
 apt-get update
-apt-get install -y python3 python3-venv python3-pip alsa-utils curl ca-certificates
+apt-get install -y python3 python3-venv python3-pip alsa-utils libportaudio2 curl ca-certificates
 
 echo "== Каталог $APP_DIR"
 mkdir -p "$APP_DIR/models"
@@ -55,6 +56,15 @@ if [[ ! -f "$APP_DIR/models/$MODEL_NAME.onnx" ]]; then
   echo "== Загрузка голоса $MODEL_NAME (60 МБ)"
   curl -L --fail -o "$APP_DIR/models/$MODEL_NAME.onnx" "$VOICE_URL/$MODEL_NAME.onnx"
   curl -L --fail -o "$APP_DIR/models/$MODEL_NAME.onnx.json" "$VOICE_URL/$MODEL_NAME.onnx.json"
+fi
+
+if [[ ! -f "$APP_DIR/models/sherpa-ru/encoder.int8.onnx" ]]; then
+  echo "== Загрузка модели распознавания речи (27 МБ)"
+  mkdir -p "$APP_DIR/models/sherpa-ru"
+  curl -L --fail -o "$APP_DIR/models/sherpa-ru/encoder.int8.onnx" "$SHERPA_URL/am/encoder.int8.onnx"
+  curl -L --fail -o "$APP_DIR/models/sherpa-ru/decoder.onnx" "$SHERPA_URL/am/decoder.onnx"
+  curl -L --fail -o "$APP_DIR/models/sherpa-ru/joiner.onnx" "$SHERPA_URL/am/joiner.onnx"
+  curl -L --fail -o "$APP_DIR/models/sherpa-ru/tokens.txt" "$SHERPA_URL/lang/tokens.txt"
 fi
 
 echo "== Права и группа audio"
