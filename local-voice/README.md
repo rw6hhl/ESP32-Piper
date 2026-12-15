@@ -34,7 +34,28 @@ open-meteo.com ──► погода ──► русский текст ──
 ```
 windows\install.cmd      один раз: окружение, piper-tts, голос 60 МБ
 windows\start.cmd        запуск, затем http://127.0.0.1:8080
+windows\launcher.cmd     запуск приложения + открытие страницы (для ярлыка)
 ```
+
+## Как открыть страницу
+
+**Windows 10/11** (PowerShell, из папки `local-voice`):
+
+```powershell
+.\windows\install.cmd                    # один раз
+Start-Process ".\windows\start.cmd"      # запуск приложения
+Start-Sleep -Seconds 10
+Start-Process "http://127.0.0.1:8080"     # открыть страницу
+```
+
+Или двойной щелчок по `windows\launcher.cmd` — он сам запускает приложение
+свёрнутым и открывает http://127.0.0.1:8080. Ярлык на рабочем столе
+«Погода (без ESP32).cmd» просто вызывает этот файл. С другого устройства:
+`http://<IP компьютера>:8080` (`ipconfig`). Занят порт 8080 —
+`windows\start.cmd --port 8081` → `http://127.0.0.1:8081`.
+
+**Linux / Orange Pi**: `sudo ./install.sh` поднимает службу `weather-voice` —
+страница на `http://<IP Orange Pi>:8080`. Ручной запуск — `./start.sh 8081`.
 
 ## Linux: Orange Pi Zero 3W (Armbian) + USB-карта CM108
 
@@ -81,6 +102,7 @@ weather_voice.py      приложение (погода + Piper + воспро�
 requirements.txt      piper-tts
 windows/install.cmd   установка на Windows 10/11
 windows/start.cmd     запуск на Windows
+windows/launcher.cmd  запуск + открытие страницы (ярлык)
 linux/install.sh      установка на Armbian и служба systemd
 linux/start.sh        ручной запуск на Linux
 ```

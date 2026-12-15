@@ -70,6 +70,27 @@ open-meteo.com ──► погода ──► текст ──► Piper (WAV)
   ОЗУ от 1 ГБ, карта CM108 в USB.
 - Подробности и диагностика — [`local-voice/README.md`](local-voice/README.md).
 
+### Как открыть страницу (режим без ESP32)
+
+**Windows 10/11**, PowerShell, из папки `local-voice`:
+
+```powershell
+.\windows\install.cmd                    # один раз: окружение и голос 60 МБ
+Start-Process ".\windows\start.cmd"      # запуск приложения
+Start-Sleep -Seconds 10
+Start-Process "http://127.0.0.1:8080"     # открыть страницу в браузере
+```
+
+Быстрее — двойной щелчок по `windows\launcher.cmd`: приложение стартует
+свёрнутым и само открывает http://127.0.0.1:8080. На рабочем столе достаточно
+ярлыка «Погода (без ESP32).cmd», который вызывает этот лаунчер. С другого
+устройства в той же сети — `http://<IP компьютера>:8080` (`ipconfig`).
+Если порт 8080 занят: `windows\start.cmd --port 8081` → `http://127.0.0.1:8081`.
+
+**Linux / Orange Pi**: после `sudo ./install.sh` служба уже работает —
+откройте `http://<IP Orange Pi>:8080` (IP печатает установщик; `hostname -I`).
+Ручной запуск — `./start.sh`, другой порт — `./start.sh 8081`.
+
 ## Возможности
 
 - 16 городов России, выбор в веб-интерфейсе, настройки в NVS.
@@ -238,6 +259,7 @@ local-voice/                             вариант БЕЗ ESP32 (звук �
   weather_voice.py                       приложение: погода, Piper, звук, веб :8080
   requirements.txt                       зависимости Python
   windows/install.cmd, start.cmd         Windows 10/11 — встроенная звуковая карта
+  windows/launcher.cmd                   запуск + открытие страницы (для ярлыка)
   linux/install.sh, start.sh             Linux/Orange Pi — USB-карта CM108 (ALSA)
   README.md                              описание, API, диагностика
 

@@ -17,3 +17,7 @@ build/
 *.bin
 *.elf
 *.map
+
+# Локальный вариант (без ESP32): голос и окружение
+local-voice/models/
+local-voice/.venv/
