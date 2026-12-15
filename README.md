@@ -1,20 +1,30 @@
 # ESP32 + Piper: голосовой информатор погоды
 
-Погода, произнесённая голосом, на ESP32 с усилителем MAX98357A.
-Данные — open-meteo.com, синтез речи — Piper, звук — I2S. Управление —
-веб-интерфейс на самой плате.
+Два варианта одного проекта (данные — open-meteo.com, синтез — Piper):
+
+1. **С ESP32** — плата в комнате получает погоду; синтезатор работает на
+   Windows 10/11 или Linux (Orange Pi); звук выводит ESP32 через MAX98357A (I2S).
+2. **Без ESP32** — всё на одной машине: погода, синтез и **звук прямо на её
+   звуковую карту** (Windows — встроенная, Linux/Orange Pi — USB-карта CM108).
+   Пакет — [`local-voice/`](local-voice/), веб-интерфейс на порту 8080.
 
 ```
+Вариант с ESP32:
 open-meteo.com ──HTTPS──► ESP32 ◄──mDNS-поиск── Синтезатор Piper:
                             │                   Windows 10/11 или Linux
                             │◄──── MP3 32 кбит/с ────┘
                             ▼
                     I2S ──► MAX98357A ──► динамик
+
+Вариант без ESP32:
+open-meteo.com ──► погода ──► текст ──► Piper (WAV) ──► звук машины
+                                                        ├─ Windows 10/11: встроенная карта (winsound)
+                                                        └─ Linux/Orange Pi: USB-карта CM108 (aplay/ALSA)
 ```
 
-Версия прошивки: **1.2.0**
+Версия прошивки ESP32: **1.2.0**. Версия варианта без ESP32: **3.0.0**.
 
-## Синтезатор работает на двух ОС
+## Вариант с ESP32: синтезатор на двух ОС
 
 Сервер синтезатора `tts_server.py` одинаковый, обе версии объявляют себя в сети
 по mDNS (`_weathertts._tcp`), поэтому **прошивка ESP32 не зависит от ОС** —
@@ -38,6 +48,27 @@ open-meteo.com ──HTTPS──► ESP32 ◄──mDNS-поиск── Син�
 Одновременно держать оба сервера в одной сети не нужно: ESP32 выберет
 первого ответившего. Подробности — [windows/README.md](windows/README.md) и
 [linux/README.md](linux/README.md).
+
+## Вариант без ESP32 (локальный звук)
+
+Папка [`local-voice/`](local-voice/) — самостоятельное приложение: погода,
+русский текст, синтез Piper и вывод звука прямо на звуковую карту машины.
+Плата ESP32 не нужна; управление — веб-интерфейс на порту 8080.
+
+| ОС | Звук | Установка | Запуск |
+|---|---|---|---|
+| **Windows 10 / 11** | встроенная карта, `winsound` (без внешних программ) | `local-voice\windows\install.cmd` | `local-voice\windows\start.cmd`, затем `http://127.0.0.1:8080` |
+| **Linux**: Orange Pi Zero 3W (Armbian, ARM64) | USB-карта **CM108** через ALSA (`aplay`), авто-выбор по `aplay -l`, иначе `default` | `cd local-voice/linux && sudo ./install.sh` | служба systemd `weather-voice` |
+
+- Один и тот же `weather_voice.py` работает на обеих ОС; настройки — в
+  `~/.config/weather-voice/config.json`.
+- Устройство вывода выбирается в интерфейсе (на Linux первый пункт —
+  «Авто: USB CM108, иначе default»).
+- Кнопки «Озвучить сейчас», «Обновить погоду», «Стоп» (отменяет и синтез, и
+  речь), громкость, автооповещение 15/30/60/120 минут, озвучка при старте.
+- Требования: Windows — Python 3.10+; Linux — Armbian 64-бит, Python 3.11–3.13,
+  ОЗУ от 1 ГБ, карта CM108 в USB.
+- Подробности и диагностика — [`local-voice/README.md`](local-voice/README.md).
 
 ## Возможности
 
@@ -94,10 +125,11 @@ LED GPIO2: мигает в покое, горит во время речи. Кн
 | ОЗУ | 2 ГБ | от 1 ГБ |
 | Сеть | тот же роутер, что у ESP32 | тот же Wi-Fi, что у ESP32 |
 
-## Установка
+## Установка (вариант с ESP32)
 
 Подробно для Windows — [docs/INSTALL.md](docs/INSTALL.md),
 для Orange Pi — [linux/README.md](linux/README.md).
+Вариант без ESP32 — раздел выше и [local-voice/README.md](local-voice/README.md).
 
 Кратко:
 
@@ -202,7 +234,14 @@ linux/                                   синтезатор для Linux (Oran
   requirements.txt                       зависимости Python
   README.md                              описание пакета и диагностика
 
-docs/INSTALL.md                          подробная установка (Windows)
+local-voice/                             вариант БЕЗ ESP32 (звук на самой машине)
+  weather_voice.py                       приложение: погода, Piper, звук, веб :8080
+  requirements.txt                       зависимости Python
+  windows/install.cmd, start.cmd         Windows 10/11 — встроенная звуковая карта
+  linux/install.sh, start.sh             Linux/Orange Pi — USB-карта CM108 (ALSA)
+  README.md                              описание, API, диагностика
+
+docs/INSTALL.md                          подробная установка (Windows, вариант с ESP32)
 docs/PUBLISH.md                          как выложить на GitHub
 ```
 
