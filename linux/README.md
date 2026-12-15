@@ -1,7 +1,8 @@
-# Piper TTS для Orange Pi (Armbian)
+# Синтезатор Piper для Linux (Orange Pi / Armbian)
 
-Отдельный установочный пакет, который переносит **синтезатор речи** с компьютера
-на Orange Pi. Рабочий вариант для ПК и прошивка ESP32 не затрагиваются.
+Отдельный установочный пакет, который переносит **синтезатор речи** на Orange Pi.
+Вариант для Windows 10/11 лежит в [`../windows/`](../windows/README.md);
+прошивка ESP32 для обеих ОС одинаковая и не затрагивается.
 
 На плате запускается тот же самый `tts_server.py`:
 
@@ -30,11 +31,11 @@ ESP32 ──mDNS _weathertts._tcp──► Orange Pi: tts_server.py (Piper)
 
 ## Установка
 
-Скопируйте папку `orangepi-tts` на плату (USB-флешка, `scp`, Samba — любым
+Скопируйте папку `linux` на плату (USB-флешка, `scp`, Samba — любым
 способом) и выполните:
 
 ```
-cd orangepi-tts
+cd linux
 chmod +x install.sh start-tts.sh
 sudo ./install.sh
 ```

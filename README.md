@@ -1,12 +1,12 @@
 # ESP32 + Piper: голосовой информатор погоды
 
 Погода, произнесённая голосом, на ESP32 с усилителем MAX98357A.
-Данные — open-meteo.com, синтез речи — Piper на компьютере в той же сети,
-звук — I2S. Управление — веб-интерфейс на самой плате.
+Данные — open-meteo.com, синтез речи — Piper, звук — I2S. Управление —
+веб-интерфейс на самой плате.
 
 ```
-open-meteo.com ──HTTPS──► ESP32 ◄──mDNS-поиск── ПК: tts_server.py (Piper)
-                            │                        │
+open-meteo.com ──HTTPS──► ESP32 ◄──mDNS-поиск── Синтезатор Piper:
+                            │                   Windows 10/11 или Linux
                             │◄──── MP3 32 кбит/с ────┘
                             ▼
                     I2S ──► MAX98357A ──► динамик
@@ -14,13 +14,38 @@ open-meteo.com ──HTTPS──► ESP32 ◄──mDNS-поиск── ПК: t
 
 Версия прошивки: **1.2.0**
 
+## Синтезатор работает на двух ОС
+
+Сервер синтезатора `tts_server.py` одинаковый, обе версии объявляют себя в сети
+по mDNS (`_weathertts._tcp`), поэтому **прошивка ESP32 не зависит от ОС** —
+плата сама находит синтезатор. Выберите одну из папок:
+
+| ОС | Папка | Установка | Запуск |
+|---|---|---|---|
+| **Windows 10 / 11** | [`windows/`](windows/) | `windows\install-server.cmd` | `windows\start-tts.cmd` |
+| **Linux**: Armbian на Orange Pi Zero 3W (ARM64) | [`linux/`](linux/) | `sudo ./install.sh` | служба systemd `weather-tts` |
+
+| | Windows 10/11 | Linux (Orange Pi / Armbian) |
+|---|---|---|
+| Python | 3.10+ | 3.11–3.13 |
+| Архитектура | x64 | **aarch64** (64-бит) |
+| Голос | `ru_RU-irina-medium`, 60 МБ | тот же |
+| Порт и API | 8088, `/tts`, `/tts.mp3`, `/warm`, `/health` | те же |
+| mDNS | `_weathertts._tcp` | `_weathertts._tcp` |
+| Автозапуск | вручную / ярлык | служба `weather-tts` |
+| Скорость первой фразы | 3–6 с | 20–40 с, далее кэш |
+
+Одновременно держать оба сервера в одной сети не нужно: ESP32 выберет
+первого ответившего. Подробности — [windows/README.md](windows/README.md) и
+[linux/README.md](linux/README.md).
+
 ## Возможности
 
 - 16 городов России, выбор в веб-интерфейсе, настройки в NVS.
 - Русский текст собирается словами: «минус семь градусов», «семьсот шестьдесят
   пять миллиметров», «юго-восточный, два метра в секунду».
 - **Автопоиск синтезатора** по mDNS (`_weathertts._tcp`): ESP32 сам находит
-  компьютер, даже если тот перешёл в другую сеть и получил новый IP.
+  компьютер или Orange Pi, даже если тот перешёл в другую сеть и получил новый IP.
 - Кнопки: «Озвучить сейчас», «Обновить погоду», «Стоп», «Перезагрузка».
 - Громкость, автооповещение (15/30/60/120 минут), адрес сервера — в браузере.
 - Три Wi-Fi сети с **жёстким приоритетом**: первая — основная, остальные резерв.
@@ -47,22 +72,32 @@ LED GPIO2: мигает в покое, горит во время речи. Кн
 
 ## Требования
 
+**Прошивка ESP32**
+
 | Компонент | Версия |
 |---|---|
 | Arduino IDE 2.x или arduino-cli | — |
 | Ядро ESP32 | 3.3.12 (любое 3.x) |
 | ESP8266Audio | 2.4.3 |
 | ArduinoJson | 7.x |
-| Python на ПК | 3.10+ |
-| piper-tts | 1.9.1 |
-| imageio-ffmpeg | 0.8.2 |
-| zeroconf | 0.154 |
 
 Плата: «ESP32 Dev Module», 4 МБ флеша. Прошивка занимает 1 275 488 байт (97 %).
 
+**Синтезатор (выберите одну ОС)**
+
+| Компонент | Windows 10/11 | Linux (Orange Pi) |
+|---|---|---|
+| Python | 3.10+ | 3.11–3.13 |
+| piper-tts | 1.9.1 | 1.9.1 |
+| imageio-ffmpeg | 0.8.2 | 0.8.2 |
+| zeroconf | 0.154 | 0.154 |
+| ОЗУ | 2 ГБ | от 1 ГБ |
+| Сеть | тот же роутер, что у ESP32 | тот же Wi-Fi, что у ESP32 |
+
 ## Установка
 
-Подробно — [docs/INSTALL.md](docs/INSTALL.md).
+Подробно для Windows — [docs/INSTALL.md](docs/INSTALL.md),
+для Orange Pi — [linux/README.md](linux/README.md).
 
 Кратко:
 
@@ -73,7 +108,10 @@ LED GPIO2: мигает в покое, горит во время речи. Кн
    arduino-cli compile --fqbn esp32:esp32:esp32 firmware/WeatherVoice
    arduino-cli upload -p COM6 --fqbn esp32:esp32:esp32 firmware/WeatherVoice
    ```
-3. На ПК один раз: `server\install-server.cmd`, затем `server\start-tts.cmd`.
+3. Поднимите синтезатор — **любой из двух**:
+   - **Windows 10/11**: `windows\install-server.cmd` (один раз), затем
+     `windows\start-tts.cmd`;
+   - **Linux / Orange Pi**: `cd linux && chmod +x install.sh start-tts.sh && sudo ./install.sh`.
 4. Откройте `http://local_prm_host` (или IP из монитора порта) и нажмите
    «Озвучить сейчас». Адрес синтезатора находится автоматически; при
    необходимости — кнопка «Найти в сети» или ручной ввод IP и порта 8088.
@@ -82,13 +120,13 @@ LED GPIO2: мигает в покое, горит во время речи. Кн
 
 1. ESP32 получает текущую погоду с open-meteo (HTTPS).
 2. Собирает фразу по-русски с правильными падежами и числительными.
-3. Ищет в локальной сети сервис `_weathertts._tcp` и узнаёт IP/порт компьютера.
+3. Ищет в локальной сети сервис `_weathertts._tcp` и узнаёт IP/порт синтезатора.
 4. Запрашивает `GET /warm?text=...` (синтез в кэш) и `GET /tts.mp3?text=...`.
 5. Скачивает MP3 в кучу и декодирует из памяти, выводя звук по I2S.
 
 Piper на ESP32 не запускается: модель 60 МБ, нужен ONNX Runtime и десятки
-мегабайт ОЗУ. Поэтому синтез выполняется на компьютере, а плата остаётся
-тонким клиентом.
+мегабайт ОЗУ. Поэтому синтез выполняется на Windows-ПК или на Orange Pi,
+а плата остаётся тонким клиентом.
 
 ## API платы
 
@@ -109,7 +147,7 @@ Piper на ESP32 не запускается: модель 60 МБ, нужен O
 
 ## Сервер Piper
 
-`server/tts_server.py`:
+Один и тот же `tts_server.py` лежит в `windows/` и в `linux/`.
 
 | Запрос | Ответ |
 |---|---|
@@ -120,51 +158,58 @@ Piper на ESP32 не запускается: модель 60 МБ, нужен O
 
 Сервер объявляет себя в сети как `WeatherVoice Piper._weathertts._tcp.local`
 и обновляет адрес при смене сети. Голоса (60 МБ) в репозиторий не входят —
-их скачивает `install-server.cmd`.
+их скачивает установочный скрипт выбранной ОС.
 
-## Синтезатор на Orange Pi
+## Windows 10 / 11
 
-Синтезатор можно держать не на компьютере, а на **Orange Pi Zero 3W** (Armbian).
-В папке [`orangepi-tts/`](orangepi-tts/) — отдельный установочный пакет с тем же
-сервером `tts_server.py`, тем же голосом, портом 8088 и mDNS-объявлением
-`_weathertts._tcp`. Прошивка ESP32 не меняется: плата находит Orange Pi так же,
-как компьютер. Вариант для ПК остаётся рабочим и не затрагивается.
+Папка [`windows/`](windows/). Один раз — `install-server.cmd` (создаёт `.venv`,
+ставит `piper-tts`, `imageio-ffmpeg`, `zeroconf`, качает голос). Запуск —
+`start-tts.cmd`. Проверка: `http://127.0.0.1:8088/`.
 
-Установка на плате:
+## Linux: Orange Pi Zero 3W (Armbian)
+
+Папка [`linux/`](linux/) — отдельный установочный пакет.
 
 ```
-cd orangepi-tts
+cd linux
 chmod +x install.sh start-tts.sh
 sudo ./install.sh
 ```
 
-Требования: Armbian **64-бит (aarch64)**, Python 3.11–3.13, ОЗУ от 1 ГБ,
-тот же Wi-Fi, что у ESP32. Первая фраза синтезируется 20–40 с, далее из кэша.
-Сервер на компьютере при этом должен быть остановлен — иначе в сети два
-ответчика mDNS. Подробности — [`orangepi-tts/README.md`](orangepi-tts/README.md).
+Скрипт создаёт `/opt/weather-tts`, окружение, скачивает голос, регистрирует
+службу `weather-tts` (автозапуск и перезапуск при сбое) и открывает порт 8088.
+Требования: Armbian **64-бит (aarch64)**, Python 3.11–3.13, ОЗУ от 1 ГБ.
+Первая фраза синтезируется 20–40 с, далее из кэша. Подробности —
+[linux/README.md](linux/README.md).
 
 ## Структура
 
 ```
-firmware/WeatherVoice/WeatherVoice.ino   прошивка ESP32
-server/tts_server.py                     синтезатор Piper + mDNS-объявление
-server/install-server.cmd                установка окружения на Windows
-server/start-tts.cmd                     запуск сервера
-server/requirements.txt                  зависимости Python
-docs/INSTALL.md                          подробная установка
-docs/PUBLISH.md                          как выложить на GitHub
-orangepi-tts/                            синтезатор для Orange Pi (Armbian):
-  tts_server.py                          сервер Piper (без изменений)
-  install.sh                             установка и сервис systemd
+README.md                                это описание
+firmware/WeatherVoice/WeatherVoice.ino   прошивка ESP32 (общая для обеих ОС)
+
+windows/                                 синтезатор для Windows 10/11
+  tts_server.py                          сервер Piper + mDNS-объявление
+  install-server.cmd                     установка окружения (Python, голос)
+  start-tts.cmd                          запуск сервера
+  requirements.txt                       зависимости Python
+  README.md                              особенности Windows-варианта
+
+linux/                                   синтезатор для Linux (Orange Pi, Armbian)
+  tts_server.py                          сервер Piper (тот же)
+  install.sh                             установка и служба systemd
   start-tts.sh                           ручной запуск
   requirements.txt                       зависимости Python
   README.md                              описание пакета и диагностика
+
+docs/INSTALL.md                          подробная установка (Windows)
+docs/PUBLISH.md                          как выложить на GitHub
 ```
 
 ## Ограничения
 
-- Без компьютера в той же сети озвучки нет; погода и интерфейс работают.
-- Первый синтез фразы — 3–6 секунд, дальше кэш.
+- Без синтезатора в той же сети озвучки нет; погода и интерфейс работают.
+- Первый синтез фразы: 3–6 с на Windows, 20–40 с на Orange Pi, дальше кэш.
 - Максимальное усиление ограничено ×0,6 (`MAX_GAIN`): при питании усилителя
   от 3,3 В больший коэффициент вызывает просадку питания и перезагрузку ESP32.
   При питании MAX98357A от 5 В значение можно поднять.

@@ -1,4 +1,7 @@
-# Установка
+# Установка (Windows 10/11)
+
+> Синтезатор также работает на Linux (Orange Pi / Armbian) — отдельный пакет
+> в папке [`linux/`](../linux/README.md). Прошивка ESP32 для обеих ОС одинаковая.
 
 ## 1. Что понадобится
 
@@ -78,7 +81,7 @@ mDNS: http://local_prm_host.local
 Один раз:
 
 ```
-server\install-server.cmd
+windows\install-server.cmd
 ```
 
 Скрипт создаст `.venv`, поставит `piper-tts`, `imageio-ffmpeg`, `zeroconf`
@@ -87,7 +90,7 @@ server\install-server.cmd
 Запуск:
 
 ```
-server\start-tts.cmd
+windows\start-tts.cmd
 ```
 
 Ожидаемые строки:

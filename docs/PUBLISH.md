@@ -54,7 +54,7 @@ git ls-files
 ```
 
 В списке должны быть только: `.gitignore`, `README.md`, `docs/*.md`,
-`firmware/WeatherVoice/WeatherVoice.ino`, `server/*`.
+`firmware/WeatherVoice/WeatherVoice.ino`, `windows/*`, `linux/*`.
 
 ## Обновление после правок
 

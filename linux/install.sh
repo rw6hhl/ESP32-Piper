@@ -113,5 +113,5 @@ cat <<INFO
   Перезапуск:    sudo systemctl restart $SERVICE
 
 Если сервер Piper ещё запущен на компьютере в той же сети — остановите его
-(tts-server\\start-tts.cmd), иначе ESP32 может выбрать любой из двух.
+(windows\\start-tts.cmd), иначе ESP32 может выбрать любой из двух.
 INFO
